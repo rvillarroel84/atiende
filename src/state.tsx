@@ -1,5 +1,5 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
-import { answer } from "./engine";
+import { liveAnswer } from "./ai";
 import { uid } from "./format";
 import { initialState, loadState, saveState } from "./storage";
 import type { Conversation, Knowledge, Persisted } from "./types";
@@ -44,7 +44,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setNotice(null);
 
     const knowledge = dataRef.current.business;
-    const result = answer(trimmed, knowledge);
     const askedAt = Date.now();
     const prev = dataRef.current;
     const existing =
@@ -73,7 +72,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ];
     commit({ ...prev, liveId: id, conversations });
 
-    window.setTimeout(() => {
+    const history = (conversations.find((conversation) => conversation.id === id)?.messages ?? []).slice(0, -1);
+    const pending = liveAnswer(trimmed, knowledge, history);
+    // El modelo reemplaza la espera artificial: si responde rápido, se mantiene el ritmo de 900 ms.
+    const minDelay = new Promise<void>((resolve) => window.setTimeout(resolve, REPLY_DELAY_MS));
+
+    void Promise.all([pending, minDelay]).then(([result]) => {
       const at = Date.now();
       const current = dataRef.current;
       commit({
@@ -92,6 +96,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 text: result.text,
                 at,
                 source: result.source,
+                engine: result.engine,
                 handoff: result.handoff,
               },
             ],
@@ -103,7 +108,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (result.handoff) {
         setNotice("Listo. Esta conversación quedó en la bandeja como Pendiente.");
       }
-    }, REPLY_DELAY_MS);
+    });
   };
 
   const replyAsHuman = (conversationId: string, text: string) => {

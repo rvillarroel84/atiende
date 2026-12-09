@@ -38,6 +38,8 @@ export type ChatMessage = {
   text: string;
   at: number;
   source?: string;
+  /** Qué motor respondió: el modelo (gemini) o el motor local. */
+  engine?: "gemini" | "local";
   handoff?: boolean;
 };
 

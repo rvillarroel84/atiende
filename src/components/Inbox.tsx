@@ -102,6 +102,7 @@ export function Inbox({ conversationId }: { conversationId?: string }) {
                 time: formatTime(message.at),
                 handoff: message.handoff,
                 source: message.source,
+                engine: message.engine,
               }))}
               draft={draft}
               setDraft={setDraft}

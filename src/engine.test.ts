@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { POST, GET } from "../api/answer";
+import { liveAnswer } from "./ai";
 import { answer } from "./engine";
 import { exampleBusiness, exampleConversations } from "./sample";
 import { statusOf } from "./format";
@@ -89,6 +91,92 @@ check("ana resuelta", statusOf(threads[0]) === "resuelto", statusOf(threads[0]))
 check("luis resuelto", statusOf(threads[1]) === "resuelto", statusOf(threads[1]));
 check("carla atendida", statusOf(threads[2]) === "atendido", statusOf(threads[2]));
 check("carla paso a persona", threads[2].messages.some((message) => message.handoff), threads[2]);
+
+// --- Modelo con respaldo local (src/ai.ts y api/answer.ts) ---
+const KEY_FOR_TESTS = "test-key-not-real";
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const asFetch = (fn: (url: string, init?: RequestInit) => Promise<Response>) => fn as unknown as typeof fetch;
+
+async function modelTests(): Promise<void> {
+  const history = [
+    { id: "1", from: "cliente" as const, text: "hola", at: 1 },
+    { id: "2", from: "agente" as const, text: "Buenas", at: 2 },
+  ];
+  const q = "¿Tienen paracetamol?";
+  const localRef = answer(q, exampleBusiness);
+
+  const ok = await liveAnswer(q, exampleBusiness, history, {
+    fetcher: asFetch(async () => jsonResponse({ reply: "Sí, paracetamol a Bs 12.", handoff: false, source: "gemini" })),
+  });
+  check("modelo ok usa gemini", ok.engine === "gemini" && ok.source === "gemini" && !ok.handoff, ok);
+
+  const modelHandoff = await liveAnswer(q, exampleBusiness, history, {
+    fetcher: asFetch(async () => jsonResponse({ reply: "Se lo paso a una persona.", handoff: true })),
+  });
+  check("modelo handoff se respeta", modelHandoff.engine === "gemini" && modelHandoff.handoff === true, modelHandoff);
+
+  const rate = await liveAnswer(q, exampleBusiness, history, { fetcher: asFetch(async () => jsonResponse({ error: "rate_limited" }, 429)) });
+  check("429 cae al motor local", rate.engine === "local" && rate.text === localRef.text, rate);
+
+  const broken = await liveAnswer(q, exampleBusiness, history, { fetcher: asFetch(async () => { throw new Error("red caída"); }) });
+  check("error de red cae al motor local", broken.engine === "local" && broken.text === localRef.text, broken);
+
+  const garbage = await liveAnswer(q, exampleBusiness, history, { fetcher: asFetch(async () => jsonResponse({ nope: 1 })) });
+  check("respuesta rara cae al motor local", garbage.engine === "local", garbage);
+
+  const slow = await liveAnswer(q, exampleBusiness, history, {
+    timeoutMs: 30,
+    fetcher: asFetch((_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("abort")));
+    })),
+  });
+  check("timeout cae al motor local", slow.engine === "local", slow);
+
+  let called = 0;
+  const off = await liveAnswer(q, exampleBusiness, history, { enabled: false, fetcher: asFetch(async () => { called += 1; return jsonResponse({}); }) });
+  check("sin API (Pages) no llama y usa local", off.engine === "local" && called === 0, off);
+
+  // Función serverless, con Gemini simulado
+  process.env.GEMINI_API_KEY = KEY_FOR_TESTS;
+  const realFetch = globalThis.fetch;
+  let upstreamBody = "";
+  let upstreamKey = "";
+  globalThis.fetch = asFetch(async (_url, init) => {
+    upstreamBody = String(init?.body ?? "");
+    upstreamKey = new Headers(init?.headers).get("x-goog-api-key") ?? "";
+    return jsonResponse({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: "Listo.", handoff: false }) }] } }] });
+  });
+  const call = (body: unknown, ip: string, method = "POST") =>
+    method === "POST"
+      ? POST(new Request("http://x/api/answer", { method, headers: { "x-forwarded-for": ip }, body: typeof body === "string" ? body : JSON.stringify(body) }))
+      : GET();
+  try {
+    const good = await call({ question: q, business: exampleBusiness, history }, "1.1.1.1");
+    const goodJson = (await good.json()) as Record<string, unknown>;
+    check("api responde gemini", good.status === 200 && goodJson.source === "gemini" && goodJson.handoff === false, goodJson);
+    check("api manda la clave solo al proveedor", upstreamKey === KEY_FOR_TESTS && !JSON.stringify(goodJson).includes(KEY_FOR_TESTS), goodJson);
+    check("api usa maxOutputTokens 250 y ficha", upstreamBody.includes('"maxOutputTokens":250') && upstreamBody.includes("Farmacia"), upstreamBody.slice(0, 200));
+
+    const long = await call({ question: "a".repeat(501), business: exampleBusiness }, "2.2.2.2");
+    check("api rechaza pregunta larga", long.status === 400, long.status);
+    const get = await call({}, "2.2.2.2", "GET");
+    check("api solo POST", get.status === 405, get.status);
+
+    let last = 200;
+    for (let i = 0; i < 21; i += 1) last = (await call({ question: q, business: exampleBusiness }, "3.3.3.3")).status;
+    check("api limita a 20 por 10 min (429)", last === 429, last);
+
+    globalThis.fetch = asFetch(async () => jsonResponse({ error: "boom" }, 500));
+    const down = await call({ question: q, business: exampleBusiness }, "4.4.4.4");
+    check("api devuelve 502 si Gemini falla", down.status === 502, down.status);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.GEMINI_API_KEY;
+  }
+}
+
+await modelTests();
 
 if (failed) {
   console.error(`${failed} pruebas fallaron`);

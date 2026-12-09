@@ -29,3 +29,10 @@ Abre `http://localhost:5173`. No hace falta backend ni claves.
 - Todo vive en `localStorage` de este navegador.
 - La farmacia, las conversaciones iniciales y los precios son ejemplos. No es un negocio real.
 - No hay WhatsApp, cobros, usuarios ni envío de mensajes.
+
+## Versión en Vercel con modelo real (Gemini)
+
+- `api/answer.ts` es una función serverless que llama a Gemini (`GEMINI_API_KEY` solo vive en el servidor).
+- Límites: 20 pedidos por IP cada 10 min (429), pregunta de hasta 500 caracteres, 250 tokens de salida, 8 s de tope.
+- Si la API falla, tarda o no existe (GitHub Pages), el chat cae al motor local de `src/engine.ts`.
+- `VITE_BASE` define la ruta base (por defecto `/`). El workflow de Pages usa `/atiende/` y `VITE_AI=off`.

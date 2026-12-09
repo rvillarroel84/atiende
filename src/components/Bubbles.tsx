@@ -9,6 +9,7 @@ export type Bubble = {
   time?: string;
   handoff?: boolean;
   source?: string;
+  engine?: "gemini" | "local";
 };
 
 export function Bubbles({
@@ -72,7 +73,13 @@ export function Bubbles({
               <p className="system-note handoff-note">Pasado a una persona · queda en Pendiente</p>
             )}
             {mode === "local" && message.from === "agente" && message.source && !message.handoff && (
-              <p className="source-note">Usó: {message.source}</p>
+              <p className="source-note">
+                {message.engine === "gemini"
+                  ? "IA · Gemini"
+                  : message.engine === "local"
+                    ? `Usó: ${message.source} · básico`
+                    : `Usó: ${message.source}`}
+              </p>
             )}
           </div>
         );
